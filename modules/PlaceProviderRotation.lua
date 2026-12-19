@@ -25,11 +25,13 @@ local PV_EXTRA = 3
 local PV_WAIT = 20000
 local PV_BLIND = 400
 local PV_TRIES = 5
+local PV_INV_MAX = 250
 local PV_FAST = 1
+local PV_ARRIVE = 1500
 local PV_RESEND = 400
+local PV_COLLECT_TRIES = 6
 local PV_CONFIRM = 600
-local PV_STALL = 4000
-local PV_DRAIN = 3000
+local PV_STALL = 15000
 local PV_BREAK_HITS = 25
 local PV_HOOK = "ProviderRotBubble"
 local PV_DIALOG = "ProviderRotDialog"
@@ -137,33 +139,36 @@ local function PvWaitFilled(mags)
     end, PV_WAIT, PvAlive)
 end
 
-local lastStore = { have = -1, at = 0 }
+local function PvInvMax()
+    local ok, info = pcall(GetItemInfo, pv.item)
+    local m = ok and type(info) == "table" and tonumber(info.maxamount) or nil
 
-local function PvStore(guard)
-    local have = Count(pv.item)
+    if m and m > 0 and m < PV_INV_MAX then return m end
 
-    if have <= 1 then return false end
-
-    if guard and have == lastStore.have and GetTick() - lastStore.at < PV_RESEND then
-        return false
-    end
-
-    lastStore.have, lastStore.at = have, GetTick()
-    StoreBackpack(pv.item, have - 1)
-
-    return true
+    return PV_INV_MAX
 end
 
-local function PvDrain()
+local function PvWaitCount(cond, timeout)
     local t0 = GetTick()
 
-    while PvAlive() and GetTick() - t0 < PV_DRAIN do
-        PvStore(true)
-
-        if Count(pv.item) <= 1 then break end
-
+    while PvAlive() and GetTick() - t0 < (timeout or PV_ARRIVE) do
+        if cond(Count(pv.item)) then return true end
         Sleep(PV_FAST)
     end
+
+    return cond(Count(pv.item)) and true or false
+end
+
+local function PvStore(all)
+    local keep = all and 0 or 1
+    local have = Count(pv.item)
+
+    if have <= keep then return false end
+
+    StoreBackpack(pv.item, have - keep)
+    PvWaitCount(function(n) return n <= keep end)
+
+    return true
 end
 
 local function PvFloating(item)
@@ -173,7 +178,11 @@ local function PvFloating(item)
     if not ok or type(objs) ~= "table" then return list end
 
     for _, o in pairs(objs) do
-        if o.id == item then list[#list + 1] = ObjSnap(o) end
+        if o.id == item then
+            local snap = ObjSnap(o)
+            snap.amount = tonumber(o.amount) or 1
+            list[#list + 1] = snap
+        end
     end
 
     table.sort(list, function(a, b) return a.oid < b.oid end)
@@ -181,11 +190,37 @@ local function PvFloating(item)
     return list
 end
 
+local function PvRestoreOne()
+    if not PvAlive() or Count(pv.item) >= 1 then return end
+
+    local known = {}
+
+    for _, o in ipairs(PvFloating(pv.item)) do known[o.oid] = true end
+
+    SendDialog("dropbp_menu", "drop_amt_" .. pv.item .. "|1")
+
+    local t0 = GetTick()
+
+    while PvAlive() and GetTick() - t0 < PV_ARRIVE do
+        for _, o in ipairs(PvFloating(pv.item)) do
+            if not known[o.oid] then
+                CollectObject(o.oid, o.x, o.y)
+                PvWaitCount(function(n) return n >= 1 end)
+                return
+            end
+        end
+
+        Sleep(PV_FAST)
+    end
+end
+
 local function PvCollectFloating(mags)
     local item = pv.item
-    local sent = {}
+    local max = PvInvMax()
+    local sent, tries = {}, {}
     local curX, curY
     local best, progressAt, emptySince = nil, GetTick(), nil
+    local emptied = false
 
     while PvAlive() do
         local list = PvFloating(item)
@@ -196,27 +231,81 @@ local function PvCollectFloating(mags)
 
             if now - emptySince >= PV_CONFIRM then break end
 
-            PvStore(true)
+            PvStore()
             Sleep(PV_FAST)
         else
             emptySince = nil
 
-            if best == nil or #list < best then
-                best, progressAt = #list, now
-            elseif now - progressAt >= PV_STALL then
-                Log("Could not collect " .. #list .. " floating item(s).")
+            local left = 0
+
+            for _, o in ipairs(list) do left = left + o.amount end
+
+            local exhausted = true
+
+            for _, o in ipairs(list) do
+                if (tries[o.oid] or 0) < PV_COLLECT_TRIES then
+                    exhausted = false
+                    break
+                end
+            end
+
+            if exhausted then
+                Log("Could not collect " .. left .. " floating item(s).")
                 break
             end
 
-            pvInfo.step = "Collecting floating items (" .. #list .. ")"
+            if best == nil or left < best then
+                best, progressAt = left, now
+            elseif now - progressAt >= PV_STALL then
+                Log("Could not collect " .. left .. " floating item(s).")
+                break
+            end
+
+            pvInfo.step = "Collecting floating items (" .. left .. " left)"
+
+            local have = Count(item)
+            local room = max - have
+            local batch, fresh, used = {}, {}, 0
 
             for _, o in ipairs(list) do
-                if not PvAlive() then return end
+                local t = sent[o.oid]
 
-                local t = GetTick()
+                if (tries[o.oid] or 0) < PV_COLLECT_TRIES and (not t or now - t >= PV_RESEND) then
+                    fresh[#fresh + 1] = o
+                end
+            end
 
-                if not sent[o.oid] or t - sent[o.oid] >= PV_RESEND then
-                    sent[o.oid] = t
+            table.sort(fresh, function(a, b)
+                local ta, tb = tries[a.oid] or 0, tries[b.oid] or 0
+
+                if ta ~= tb then return ta < tb end
+
+                return a.oid < b.oid
+            end)
+
+            for _, o in ipairs(fresh) do
+                if used + o.amount <= room then
+                    batch[#batch + 1] = o
+                    used = used + o.amount
+                end
+            end
+
+            if #batch == 0 and #fresh > 0 then
+                if have > 1 then
+                    PvStore()
+                elseif have == 1 then
+                    emptied = PvStore(true) or emptied
+                else
+                    batch[1], used = fresh[1], fresh[1].amount
+                end
+            end
+
+            if #batch > 0 then
+                for _, o in ipairs(batch) do
+                    if not PvAlive() then return end
+
+                    sent[o.oid] = GetTick()
+                    tries[o.oid] = (tries[o.oid] or 0) + 1
 
                     if o.x ~= curX or o.y ~= curY then
                         Path(o.x, o.y, 32)
@@ -227,14 +316,20 @@ local function PvCollectFloating(mags)
                     CollectObject(o.oid, o.x, o.y)
                     Sleep(PV_FAST)
                 end
-            end
 
-            PvStore(true)
-            Sleep(PV_FAST)
+                local target = have + used
+                PvWaitCount(function(n) return n >= target end)
+                PvStore()
+            elseif #fresh == 0 then
+                Sleep(PV_FAST)
+            end
         end
     end
 
-    PvDrain()
+    PvStore()
+
+    if emptied and Count(item) == 0 then PvRestoreOne() end
+
     PvStand(mags[1])
 end
 
@@ -344,8 +439,9 @@ end
 
 local function PvRetrieve(mags)
     PvCollectFloating(mags)
+    PvStore()
 
-    if PvStore(true) then Wait(300) end
+    local max = PvInvMax()
 
     for i, m in ipairs(mags) do
         if not PvAlive() then return end
@@ -358,31 +454,44 @@ local function PvRetrieve(mags)
         local amt = info and info.amount
 
         if amt == nil then
-            for _ = 1, PV_BLIND do
-                if not PvAlive() then return end
+            local miss = 0
 
-                RemoveItems(m.x, m.y, MAG_STACK)
-                Sleep(10)
+            for _ = 1, PV_BLIND do
+                if not PvAlive() or miss >= 3 then break end
 
                 PvStore()
-                Sleep(10)
+
+                local have = Count(pv.item)
+                local take = math.min(MAG_STACK, max - have)
+
+                if take <= 0 then break end
+
+                RemoveItems(m.x, m.y, take)
+
+                if PvWaitCount(function(n) return n > have end, 150) then
+                    miss = 0
+                else
+                    miss = miss + 1
+                end
             end
         else
             while amt > 0 and PvAlive() do
-                local take = math.min(MAG_STACK, amt)
+                PvStore()
+
+                local have = Count(pv.item)
+                local take = math.min(MAG_STACK, max - have, amt)
+
+                if take <= 0 then break end
 
                 RemoveItems(m.x, m.y, take)
-                Sleep(10)
-
-                PvStore()
-                Sleep(10)
+                PvWaitCount(function(n) return n >= have + take end)
 
                 amt = NextAmount(m.x, m.y, amt, take)
             end
         end
-    end
 
-    PvDrain()
+        PvStore()
+    end
 end
 
 local function PvBreak(m)
