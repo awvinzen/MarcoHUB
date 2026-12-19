@@ -143,11 +143,6 @@ local function PvWaitFilled(mags)
 end
 
 local function PvInvMax()
-    local ok, info = pcall(GetItemInfo, pv.item)
-    local m = ok and type(info) == "table" and tonumber(info.maxamount) or nil
-
-    if m and m > 0 and m < PV_INV_MAX then return m end
-
     return PV_INV_MAX
 end
 
@@ -173,6 +168,19 @@ local function PvStore(all)
     PvWaitCount(function(n) return n <= keep end, PV_STORE_WAIT)
 
     return true
+end
+
+local function PvStoreKeepOne(id)
+    local itemId = id or pv.item
+    local have = Count(itemId)
+
+    if have > 1 then
+        StoreBackpack(itemId, have - 1)
+        Sleep(100)
+        return true
+    end
+
+    return false
 end
 
 local function PvFloating(item)
@@ -448,7 +456,6 @@ end
 
 local function PvRetrieve(mags)
     PvCollectFloating(mags)
-    if Count(pv.item) > 0 then PvStore(true) end
 
     local max = PvInvMax()
 
@@ -460,59 +467,90 @@ local function PvRetrieve(mags)
         PvStand(m)
 
         local info = MagInfoAt(m.x, m.y)
+        local id = (info and info.id and info.id ~= 0) and info.id or pv.item
         local amt = info and info.amount
+
+        PvStoreKeepOne(id)
 
         if amt == nil then
             local miss = 0
 
-            for _ = 1, PV_BLIND do
-                if not PvAlive() or miss >= 3 then break end
+            while PvAlive() and miss < 5 do
+                local have = Count(id)
+                local room = math.max(0, max - have)
 
-                local have = Count(pv.item)
-                local take = math.min(MAG_STACK, max - have)
-
-                if take <= 0 then
-                    PvStore(true)
-                    have = Count(pv.item)
-                    take = math.min(MAG_STACK, max - have)
-                    if take <= 0 then break end
+                if room <= 0 then
+                    PvStoreKeepOne(id)
+                    have = Count(id)
+                    room = math.max(0, max - have)
+                    if room <= 0 then break end
                 end
 
+                local take = math.min(MAG_STACK, room)
                 RemoveItems(m.x, m.y, take)
+                Sleep(10)
 
-                if PvWaitCount(function(n) return n > have end, 120) then
+                local after = Count(id)
+                if after > have then
                     miss = 0
-                    if Count(pv.item) >= max then PvStore(true) end
                 else
                     miss = miss + 1
                 end
+
+                PvStoreKeepOne(id)
+                Sleep(10)
             end
         else
-            while amt > 0 and PvAlive() do
-                local have = Count(pv.item)
-                local take = math.min(MAG_STACK, max - have, amt)
+            while PvAlive() do
+                info = MagInfoAt(m.x, m.y)
+                amt = info and info.amount or amt
+                if amt <= 0 then break end
 
-                if take <= 0 then
-                    PvStore(true)
-                    have = Count(pv.item)
-                    take = math.min(MAG_STACK, max - have, amt)
-                    if take <= 0 then break end
+                local have = Count(id)
+                local room = math.max(0, max - have)
+
+                if room <= 0 then
+                    PvStoreKeepOne(id)
+                    have = Count(id)
+                    room = math.max(0, max - have)
+                    if room <= 0 then break end
                 end
 
+                local take = math.min(MAG_STACK, room, amt)
                 RemoveItems(m.x, m.y, take)
-                PvWaitCount(function(n) return n >= have + take end, PV_TAKE_WAIT)
+                Sleep(10)
 
-                if Count(pv.item) >= max then PvStore(true) end
+                PvStoreKeepOne(id)
+                Sleep(10)
 
-                amt = NextAmount(m.x, m.y, amt, take)
+                local nextAmt = NextAmount(m.x, m.y, amt, take)
+                if info and info.amount ~= nil then
+                    amt = info.amount
+                else
+                    amt = nextAmt
+                end
             end
         end
 
-        if Count(pv.item) > 0 then PvStore(true) end
+        PvStoreKeepOne(id)
     end
 end
 
+local function PvMagStillHasItems(m)
+    local info = MagInfoAt(m.x, m.y)
+    if info and info.amount ~= nil and info.amount > 0 then
+        return true, info.amount
+    end
+    return false, 0
+end
+
 local function PvBreak(m)
+    local hasLeft, rem = PvMagStillHasItems(m)
+    if hasLeft then
+        Log("Skipping break magplant at " .. m.x .. "," .. m.y .. " (still has " .. tostring(rem) .. " items).")
+        return
+    end
+
     PvStand(m)
 
     for _ = 1, 3 do
