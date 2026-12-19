@@ -3,6 +3,7 @@ local Log, loopPos, running, starters, stoppers, panels = Hub.Log, Hub.loopPos, 
 local magLoops, Alive, Count, SendDialog, Path, RemoveItems = Hub.magLoops, Hub.Alive, Hub.Count, Hub.SendDialog, Hub.Path, Hub.RemoveItems
 local MagInfoAt, Trim, WaitUntil, JoinWorld, ProviderPass, InputInt = Hub.MagInfoAt, Hub.Trim, Hub.WaitUntil, Hub.JoinWorld, Hub.ProviderPass, Hub.InputInt
 local Checkbox, DrawWorldList, DrawMagList = Hub.Checkbox, Hub.DrawWorldList, Hub.DrawMagList
+local InWorld = Hub.InWorld
 
 local chCfg = {
     worlds = { "" },
@@ -21,6 +22,7 @@ local CH_PROVIDER = 872
 local CH_TRADE = 13
 local CH_EXCHANGE_AMOUNT = 250
 local CH_BREAK_HITS = 25
+local CH_BREAK_MAX_ROUNDS = 40
 local CH_CLEAN = { 128, 64, 32, 16, 8, 4, 2, 1 }
 
 local ChickenAlive = Alive("ChickenRotation")
@@ -171,10 +173,29 @@ end
 local function ChickenBreak(m)
     ChickenStand(m)
 
-    for _ = 1, 3 do
+    local round = 0
+
+    while ChickenAlive() and ChickenHasMag(m) do
+        if not InWorld(chInfo.world) then
+            Log("Left the world before magplant " .. m.x .. "," .. m.y .. " was broken.")
+            return false
+        end
+
+        round = round + 1
+
+        if round > CH_BREAK_MAX_ROUNDS then
+            Log("Magplant " .. m.x .. "," .. m.y .. " still not broken after " .. CH_BREAK_MAX_ROUNDS .. " rounds.")
+            return false
+        end
+
+        if round > 1 then
+            Log("Magplant " .. m.x .. "," .. m.y .. " still there, breaking again (" .. round .. ").")
+            ChickenStand(m)
+        end
+
         for _ = 1, CH_BREAK_HITS do
-            if not ChickenAlive() then return end
-            if not ChickenHasMag(m) then return end
+            if not ChickenAlive() then return false end
+            if not ChickenHasMag(m) then break end
 
             SendPacketRaw(false, { type = 3, value = 18, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 })
             Sleep(chCfg.delay)
@@ -182,6 +203,8 @@ local function ChickenBreak(m)
 
         Sleep(300)
     end
+
+    return not ChickenHasMag(m)
 end
 
 local function ChickenRunWorld(mags)
@@ -328,7 +351,6 @@ stoppers.ChickenRotation = function()
 end
 
 panels.ChickenRotation = function()
-
     ImGui.Text("World: " .. (chInfo.world ~= "" and chInfo.world or "-") .. "  (" .. chInfo.index .. "/" .. chInfo.total .. ")")
     ImGui.Text("Step: " .. chInfo.step)
     ImGui.Spacing()
