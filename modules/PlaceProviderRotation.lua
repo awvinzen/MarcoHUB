@@ -25,8 +25,11 @@ local PV_EXTRA = 3
 local PV_WAIT = 20000
 local PV_BLIND = 400
 local PV_TRIES = 5
-local PV_COLLECT_ROUNDS = 3
-local PV_NEAR = 4
+local PV_FAST = 1
+local PV_RESEND = 400
+local PV_CONFIRM = 600
+local PV_STALL = 4000
+local PV_DRAIN = 3000
 local PV_BREAK_HITS = 25
 local PV_HOOK = "ProviderRotBubble"
 local PV_DIALOG = "ProviderRotDialog"
@@ -134,6 +137,35 @@ local function PvWaitFilled(mags)
     end, PV_WAIT, PvAlive)
 end
 
+local lastStore = { have = -1, at = 0 }
+
+local function PvStore(guard)
+    local have = Count(pv.item)
+
+    if have <= 1 then return false end
+
+    if guard and have == lastStore.have and GetTick() - lastStore.at < PV_RESEND then
+        return false
+    end
+
+    lastStore.have, lastStore.at = have, GetTick()
+    StoreBackpack(pv.item, have - 1)
+
+    return true
+end
+
+local function PvDrain()
+    local t0 = GetTick()
+
+    while PvAlive() and GetTick() - t0 < PV_DRAIN do
+        PvStore(true)
+
+        if Count(pv.item) <= 1 then break end
+
+        Sleep(PV_FAST)
+    end
+end
+
 local function PvFloating(item)
     local list = {}
     local ok, objs = pcall(GetObjectList)
@@ -151,40 +183,58 @@ end
 
 local function PvCollectFloating(mags)
     local item = pv.item
-    local sx, sy = mags[1].x, mags[1].y - 1
+    local sent = {}
+    local curX, curY
+    local best, progressAt, emptySince = nil, GetTick(), nil
 
-    for _ = 1, PV_COLLECT_ROUNDS do
-        if not PvAlive() then return end
-
+    while PvAlive() do
         local list = PvFloating(item)
+        local now = GetTick()
 
-        if #list == 0 then break end
+        if #list == 0 then
+            emptySince = emptySince or now
 
-        pvInfo.step = "Collecting floating items (" .. #list .. ")"
+            if now - emptySince >= PV_CONFIRM then break end
 
-        for _, o in ipairs(list) do
-            if not PvAlive() then return end
+            PvStore(true)
+            Sleep(PV_FAST)
+        else
+            emptySince = nil
 
-            if math.abs(o.x - sx) > PV_NEAR or math.abs(o.y - sy) > PV_NEAR then
-                Path(o.x, o.y, 32)
-                Sleep(pvCfg.delay)
-                sx, sy = o.x, o.y
+            if best == nil or #list < best then
+                best, progressAt = #list, now
+            elseif now - progressAt >= PV_STALL then
+                Log("Could not collect " .. #list .. " floating item(s).")
+                break
             end
 
-            CollectObject(o.oid, o.x, o.y)
-            Sleep(pvCfg.delay)
-        end
+            pvInfo.step = "Collecting floating items (" .. #list .. ")"
 
-        Wait(500)
+            for _, o in ipairs(list) do
+                if not PvAlive() then return end
 
-        local have = Count(item)
+                local t = GetTick()
 
-        if have > 0 then
-            StoreBackpack(item, have)
-            Wait(300)
+                if not sent[o.oid] or t - sent[o.oid] >= PV_RESEND then
+                    sent[o.oid] = t
+
+                    if o.x ~= curX or o.y ~= curY then
+                        Path(o.x, o.y, 32)
+                        curX, curY = o.x, o.y
+                        Sleep(PV_FAST)
+                    end
+
+                    CollectObject(o.oid, o.x, o.y)
+                    Sleep(PV_FAST)
+                end
+            end
+
+            PvStore(true)
+            Sleep(PV_FAST)
         end
     end
 
+    PvDrain()
     PvStand(mags[1])
 end
 
@@ -295,12 +345,7 @@ end
 local function PvRetrieve(mags)
     PvCollectFloating(mags)
 
-    local left = Count(pv.item)
-
-    if left > 0 then
-        StoreBackpack(pv.item, left)
-        Wait(300)
-    end
+    if PvStore(true) then Wait(300) end
 
     for i, m in ipairs(mags) do
         if not PvAlive() then return end
@@ -319,8 +364,7 @@ local function PvRetrieve(mags)
                 RemoveItems(m.x, m.y, MAG_STACK)
                 Sleep(10)
 
-                local have = Count(pv.item)
-                if have > 0 then StoreBackpack(pv.item, have) end
+                PvStore()
                 Sleep(10)
             end
         else
@@ -330,14 +374,15 @@ local function PvRetrieve(mags)
                 RemoveItems(m.x, m.y, take)
                 Sleep(10)
 
-                local have = Count(pv.item)
-                if have > 0 then StoreBackpack(pv.item, have) end
+                PvStore()
                 Sleep(10)
 
                 amt = NextAmount(m.x, m.y, amt, take)
             end
         end
     end
+
+    PvDrain()
 end
 
 local function PvBreak(m)
