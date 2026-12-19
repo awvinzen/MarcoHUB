@@ -18,6 +18,7 @@ local pv = { idx = 1, empty = false, ignore = false, allEmpty = false, item = 87
 
 local PV_NAME = "PlaceProviderRotation"
 local PV_MAG = 25004
+local PV_FAR = 6
 local PV_DROP = 50000
 local PV_DROPS = 2
 local PV_NEED = 65000
@@ -28,10 +29,12 @@ local PV_TRIES = 5
 local PV_INV_MAX = 250
 local PV_FAST = 1
 local PV_ARRIVE = 1500
-local PV_RESEND = 400
+local PV_STORE_WAIT = 250
+local PV_TAKE_WAIT = 220
+local PV_RESEND = 300
 local PV_COLLECT_TRIES = 6
-local PV_CONFIRM = 600
-local PV_STALL = 15000
+local PV_CONFIRM = 350
+local PV_STALL = 12000
 local PV_BREAK_HITS = 25
 local PV_HOOK = "ProviderRotBubble"
 local PV_DIALOG = "ProviderRotDialog"
@@ -76,7 +79,7 @@ end
 
 local function PvStand(m)
     Path(m.x, m.y - 1, 32)
-    Wait(100)
+    Wait(60)
 end
 
 local function PvHasMag(m)
@@ -101,7 +104,7 @@ end
 local function PvSet(m)
     PvStand(m)
     SendDialog("itemsucker_block", "tilex|" .. m.x .. "|\ntiley|" .. m.y .. "|\nselectitem|" .. pv.item .. "|")
-    Wait(300)
+    Wait(200)
 end
 
 local function PvTotal(mags)
@@ -122,7 +125,7 @@ end
 local function PvDrop(m)
     PvStand(m)
     SendDialog("dropbp_menu", "drop_amt_" .. pv.item .. "|" .. PV_DROP)
-    Wait(1000)
+    Wait(700)
 end
 
 local function PvWaitFilled(mags)
@@ -150,8 +153,9 @@ end
 
 local function PvWaitCount(cond, timeout)
     local t0 = GetTick()
+    local limit = timeout or PV_ARRIVE
 
-    while PvAlive() and GetTick() - t0 < (timeout or PV_ARRIVE) do
+    while PvAlive() and GetTick() - t0 < limit do
         if cond(Count(pv.item)) then return true end
         Sleep(PV_FAST)
     end
@@ -166,7 +170,7 @@ local function PvStore(all)
     if have <= keep then return false end
 
     StoreBackpack(pv.item, have - keep)
-    PvWaitCount(function(n) return n <= keep end)
+    PvWaitCount(function(n) return n <= keep end, PV_STORE_WAIT)
 
     return true
 end
@@ -205,7 +209,7 @@ local function PvRestoreOne()
         for _, o in ipairs(PvFloating(pv.item)) do
             if not known[o.oid] then
                 CollectObject(o.oid, o.x, o.y)
-                PvWaitCount(function(n) return n >= 1 end)
+                PvWaitCount(function(n) return n >= 1 end, PV_TAKE_WAIT)
                 return
             end
         end
@@ -231,7 +235,7 @@ local function PvCollectFloating(mags)
 
             if now - emptySince >= PV_CONFIRM then break end
 
-            PvStore()
+            if Count(item) > 1 then PvStore() end
             Sleep(PV_FAST)
         else
             emptySince = nil
@@ -310,7 +314,6 @@ local function PvCollectFloating(mags)
                     if o.x ~= curX or o.y ~= curY then
                         Path(o.x, o.y, 32)
                         curX, curY = o.x, o.y
-                        Sleep(PV_FAST)
                     end
 
                     CollectObject(o.oid, o.x, o.y)
@@ -318,15 +321,15 @@ local function PvCollectFloating(mags)
                 end
 
                 local target = have + used
-                PvWaitCount(function(n) return n >= target end)
-                PvStore()
+                PvWaitCount(function(n) return n >= target end, PV_TAKE_WAIT)
+                if Count(item) > 1 then PvStore() end
             elseif #fresh == 0 then
                 Sleep(PV_FAST)
             end
         end
     end
 
-    PvStore()
+    if Count(item) > 1 then PvStore() end
 
     if emptied and Count(item) == 0 then PvRestoreOne() end
 
@@ -371,7 +374,7 @@ end
 
 local function PvTakeRemote(m)
     SendTakeMagplant(m.x, m.y)
-    Sleep(2000)
+    Sleep(900)
 end
 
 local function PvNext(mags)
@@ -381,33 +384,39 @@ local function PvNext(mags)
     if pv.idx > #mags then
         pv.allEmpty = true
     else
-        Sleep(800)
+        Sleep(350)
         PvTakeRemote(mags[pv.idx])
     end
 
-    Sleep(500)
+    Sleep(200)
     pv.empty = false
     pv.ignore = false
+end
+
+local function PvFarStep()
+    return PV_FAR
 end
 
 local function PvPlace(x, y)
     local d = pvCfg.delay
 
     Path(x, y, 32)
-    Sleep(d)
+    if d > 0 then Sleep(d) end
 
     SendPacketRaw(false, { state = 32, x = x * 32 - 32, y = y * 32 })
-    Sleep(d)
+    if d > 0 then Sleep(d) end
 
     SendPacketRaw(false, { type = 3, value = pvCfg.remote, px = x, py = y, x = x * 32, y = y * 32 })
-    Sleep(d)
+    if d > 0 then Sleep(d) end
 end
 
-local function PvFillPass(mags, world)
+local function PvPlacePass(mags, world, step, maxTries)
     local left = 0
+    local stride = math.max(1, step or 1)
+    local triesLimit = math.max(1, maxTries or 1)
 
     for y = world.height - 1, 0, -1 do
-        for x = 0, world.width - 1 do
+        for x = 0, world.width - 1, stride do
             if not PvAlive() or pv.allEmpty then return left end
 
             SetLoopPos(PV_NAME, x, y)
@@ -417,7 +426,7 @@ local function PvFillPass(mags, world)
 
             local tries = 0
 
-            while PvAlive() and not pv.allEmpty and tries < PV_TRIES do
+            while PvAlive() and not pv.allEmpty and tries < triesLimit do
                 local t = GetTile(x, y)
 
                 if not t or t.fg ~= 0 then break end
@@ -439,7 +448,7 @@ end
 
 local function PvRetrieve(mags)
     PvCollectFloating(mags)
-    PvStore()
+    if Count(pv.item) > 0 then PvStore(true) end
 
     local max = PvInvMax()
 
@@ -459,38 +468,47 @@ local function PvRetrieve(mags)
             for _ = 1, PV_BLIND do
                 if not PvAlive() or miss >= 3 then break end
 
-                PvStore()
-
                 local have = Count(pv.item)
                 local take = math.min(MAG_STACK, max - have)
 
-                if take <= 0 then break end
+                if take <= 0 then
+                    PvStore(true)
+                    have = Count(pv.item)
+                    take = math.min(MAG_STACK, max - have)
+                    if take <= 0 then break end
+                end
 
                 RemoveItems(m.x, m.y, take)
 
-                if PvWaitCount(function(n) return n > have end, 150) then
+                if PvWaitCount(function(n) return n > have end, 120) then
                     miss = 0
+                    if Count(pv.item) >= max then PvStore(true) end
                 else
                     miss = miss + 1
                 end
             end
         else
             while amt > 0 and PvAlive() do
-                PvStore()
-
                 local have = Count(pv.item)
                 local take = math.min(MAG_STACK, max - have, amt)
 
-                if take <= 0 then break end
+                if take <= 0 then
+                    PvStore(true)
+                    have = Count(pv.item)
+                    take = math.min(MAG_STACK, max - have, amt)
+                    if take <= 0 then break end
+                end
 
                 RemoveItems(m.x, m.y, take)
-                PvWaitCount(function(n) return n >= have + take end)
+                PvWaitCount(function(n) return n >= have + take end, PV_TAKE_WAIT)
+
+                if Count(pv.item) >= max then PvStore(true) end
 
                 amt = NextAmount(m.x, m.y, amt, take)
             end
         end
 
-        PvStore()
+        if Count(pv.item) > 0 then PvStore(true) end
     end
 end
 
@@ -503,10 +521,10 @@ local function PvBreak(m)
             if not PvHasMag(m) then return end
 
             SendPacketRaw(false, { type = 3, value = 18, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 })
-            Sleep(pvCfg.delay)
+            if pvCfg.delay > 0 then Sleep(pvCfg.delay) end
         end
 
-        Sleep(300)
+        Sleep(200)
     end
 end
 
@@ -546,17 +564,23 @@ local function PvRunWorld(mags)
 
     if ready and world then
         pvInfo.step = "Taking remote"
-        Sleep(800)
+        Sleep(400)
         PvTakeRemote(placed[1])
 
         pv.empty, pv.ignore = false, false
+
+        local farStep = PvFarStep()
 
         for pass = 1, 3 do
             if not PvAlive() or pv.allEmpty then break end
 
             pvInfo.step = "Placing providers (pass " .. pass .. "/3)"
+            PvPlacePass(placed, world, farStep, 1)
 
-            local left = PvFillPass(placed, world)
+            if not PvAlive() or pv.allEmpty then break end
+
+            pvInfo.step = "Filling empty slots (pass " .. pass .. "/3)"
+            local left = PvPlacePass(placed, world, 1, PV_TRIES)
 
             if left == 0 then break end
         end
