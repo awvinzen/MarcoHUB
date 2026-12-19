@@ -24,7 +24,6 @@ local PV_DROPS = 2
 local PV_NEED = 65000
 local PV_EXTRA = 3
 local PV_WAIT = 20000
-local PV_BLIND = 400
 local PV_TRIES = 5
 local PV_INV_MAX = 250
 local PV_FAST = 1
@@ -468,67 +467,76 @@ local function PvRetrieve(mags)
 
         local info = MagInfoAt(m.x, m.y)
         local id = (info and info.id and info.id ~= 0) and info.id or pv.item
-        local amt = info and info.amount
 
         PvStoreKeepOne(id)
 
-        if amt == nil then
-            local miss = 0
+        local stale = 0
+        local maxStale = 12
 
-            while PvAlive() and miss < 5 do
-                local have = Count(id)
-                local room = math.max(0, max - have)
+        while PvAlive() do
+            if not PvHasMag(m) then break end
 
+            info = MagInfoAt(m.x, m.y)
+            if info and info.id and info.id ~= 0 then id = info.id end
+
+            local amt = info and info.amount
+
+            if amt ~= nil and amt <= 0 then
+                break
+            end
+
+            local have = Count(id)
+            local room = math.max(0, max - have)
+
+            if room <= 0 then
+                PvStoreKeepOne(id)
+                have = Count(id)
+                room = math.max(0, max - have)
                 if room <= 0 then
-                    PvStoreKeepOne(id)
-                    have = Count(id)
-                    room = math.max(0, max - have)
-                    if room <= 0 then break end
+                    Sleep(50)
                 end
+            end
 
-                local take = math.min(MAG_STACK, room)
+            local take = amt ~= nil
+                and math.min(MAG_STACK, room, amt)
+                or math.min(MAG_STACK, room)
+
+            if take > 0 then
                 RemoveItems(m.x, m.y, take)
                 Sleep(10)
 
                 local after = Count(id)
-                if after > have then
-                    miss = 0
-                else
-                    miss = miss + 1
-                end
-
                 PvStoreKeepOne(id)
                 Sleep(10)
+
+                local nextInfo = MagInfoAt(m.x, m.y)
+                local nextAmt = nextInfo and nextInfo.amount
+
+                if nextAmt ~= nil then
+                    if nextAmt <= 0 then break end
+                    if amt ~= nil and nextAmt >= amt and after <= have then
+                        stale = stale + 1
+                    else
+                        stale = 0
+                    end
+                else
+                    if after > have then
+                        stale = 0
+                    else
+                        stale = stale + 1
+                    end
+                end
+            else
+                stale = stale + 1
+                Sleep(30)
             end
-        else
-            while PvAlive() do
-                info = MagInfoAt(m.x, m.y)
-                amt = info and info.amount or amt
-                if amt <= 0 then break end
 
-                local have = Count(id)
-                local room = math.max(0, max - have)
-
-                if room <= 0 then
-                    PvStoreKeepOne(id)
-                    have = Count(id)
-                    room = math.max(0, max - have)
-                    if room <= 0 then break end
+            if stale >= maxStale then
+                local check = MagInfoAt(m.x, m.y)
+                if not check or check.amount == nil or check.amount <= 0 then
+                    break
                 end
-
-                local take = math.min(MAG_STACK, room, amt)
-                RemoveItems(m.x, m.y, take)
-                Sleep(10)
-
-                PvStoreKeepOne(id)
-                Sleep(10)
-
-                local nextAmt = NextAmount(m.x, m.y, amt, take)
-                if info and info.amount ~= nil then
-                    amt = info.amount
-                else
-                    amt = nextAmt
-                end
+                stale = 0
             end
         end
 
