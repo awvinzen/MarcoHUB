@@ -1,104 +1,452 @@
 local Hub = _G.MarcoHUB
-local pvCfg = { worlds = { "" }, mags = { { x = 0, y = 1 }, { x = 1, y = 1 } }, remote = 5640, delay = 1 }
+local Log, loopPos, running, starters, stoppers, panels = Hub.Log, Hub.loopPos, Hub.running, Hub.starters, Hub.stoppers, Hub.panels
+local MAG_STACK, Alive, Count, SetLoopPos, SendDialog, Path = Hub.MAG_STACK, Hub.Alive, Hub.Count, Hub.SetLoopPos, Hub.SendDialog, Hub.Path
+local RemoveItems, StoreBackpack, SendTakeMagplant, MagInfoAt, NextAmount, Trim = Hub.RemoveItems, Hub.StoreBackpack, Hub.SendTakeMagplant, Hub.MagInfoAt, Hub.NextAmount, Hub.Trim
+local WaitUntil, JoinWorld, InputInt, DrawWorldList, DrawMagList = Hub.WaitUntil, Hub.JoinWorld, Hub.InputInt, Hub.DrawWorldList, Hub.DrawMagList
+
+local pvCfg = {
+    worlds = { "" },
+    mags = { { x = 0, y = 1 }, { x = 1, y = 1 } },
+    remote = 5640,
+    delay = 1,
+}
+
 local pvInfo = { world = "", index = 0, total = 0, step = "Idle" }
 local pv = { idx = 1, empty = false, ignore = false, allEmpty = false }
-local PV_NAME, PV_MAG, PV_CHICKEN, PV_DROP, PV_DROPS, PV_NEED, PV_EXTRA, PV_WAIT, PV_BLIND, PV_TRIES, PV_BREAK_HITS =
-    "PlaceProviderRotation", 25004, 872, 50000, 2, 65000, 3, 20000, 400, 5, 25
-local PvAlive = Hub.Alive(PV_NAME)
+
+local PV_NAME = "PlaceProviderRotation"
+local PV_MAG = 25004
+local PV_CHICKEN = 872
+local PV_DROP = 50000
+local PV_DROPS = 2
+local PV_NEED = 65000
+local PV_EXTRA = 3
+local PV_WAIT = 20000
+local PV_BLIND = 400
+local PV_TRIES = 5
+local PV_BREAK_HITS = 25
+local PV_HOOK = "ProviderRotBubble"
+local PV_DIALOG = "ProviderRotDialog"
+
+local PvAlive = Alive(PV_NAME)
 local hooked = false
+
+local function OnPvBubble(var)
+    if PvAlive() and not pv.ignore and var[0] == "OnTalkBubble" then
+        for _, v in pairs(var) do
+            if type(v) == "string" and v:lower():find("empty") then
+                pv.empty = true
+                break
+            end
+        end
+    end
+    return false
+end
 
 local function PvHookOn()
     if hooked then return end
-    AddHook("call", "ProviderRotBubble", function(var)
-        if PvAlive() and not pv.ignore and var[0] == "OnTalkBubble" then
-            for _, v in pairs(var) do if type(v) == "string" and v:lower():find("empty") then pv.empty = true; break end end
-        end
-        return false
+
+    AddHook("call", PV_HOOK, OnPvBubble)
+
+    AddHook("OnVariant", PV_DIALOG, function(var)
+        if var[0] == "OnDialogRequest" then return true end
     end)
-    AddHook("OnVariant", "ProviderRotDialog", function(var) if var[0] == "OnDialogRequest" then return true end end)
+
     hooked = true
 end
-local function PvHookOff() if hooked then RemoveHook("ProviderRotBubble"); RemoveHook("ProviderRotDialog"); hooked = false end end
-local function Wait(min) Sleep(math.max(pvCfg.delay, min)) end
-local function PvStand(m) Hub.Path(m.x, m.y - 1, 32); Wait(100) end
-local function PvHasMag(m) local t = GetTile(m.x, m.y); return t ~= nil and t.fg == PV_MAG end
+
+local function PvHookOff()
+    if not hooked then return end
+    RemoveHook(PV_HOOK)
+    RemoveHook(PV_DIALOG)
+    hooked = false
+end
+
+local function Wait(min)
+    Sleep(math.max(pvCfg.delay, min))
+end
+
+local function PvStand(m)
+    Path(m.x, m.y - 1, 32)
+    Wait(100)
+end
+
+local function PvHasMag(m)
+    local t = GetTile(m.x, m.y)
+    return t ~= nil and t.fg == PV_MAG
+end
 
 local function PvEnsureMag(m)
     for _ = 1, 4 do
         if not PvAlive() then return false end
         if PvHasMag(m) then return true end
+
         PvStand(m)
         SendPacketRaw(false, { type = 3, value = PV_MAG, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 })
-        if Hub.WaitUntil(function() return PvHasMag(m) end, 1500, PvAlive) then return true end
+
+        if WaitUntil(function() return PvHasMag(m) end, 1500, PvAlive) then return true end
     end
+
     return false
 end
 
-local function PvSet(m) PvStand(m); Hub.SendDialog("itemsucker_block", "tilex|" .. m.x .. "|\ntiley|" .. m.y .. "|\nselectitem|" .. PV_CHICKEN .. "|"); Wait(300) end
-local function PvDrop() PvStand(pvCfg.mags[1]); Hub.SendDialog("dropbp_menu", "drop_amt_" .. PV_CHICKEN .. "|" .. PV_DROP); Wait(1000) end
-local function PvTakeRemote(m) Hub.SendTakeMagplant(m.x, m.y); Sleep(2000) end
+local function PvSet(m)
+    PvStand(m)
+    SendDialog("itemsucker_block", "tilex|" .. m.x .. "|\ntiley|" .. m.y .. "|\nselectitem|" .. PV_CHICKEN .. "|")
+    Wait(300)
+end
+
+local function PvTotal(mags)
+    local sum, readable = 0, false
+
+    for _, m in ipairs(mags) do
+        local info = MagInfoAt(m.x, m.y)
+
+        if info and info.amount ~= nil then
+            sum = sum + info.amount
+            readable = true
+        end
+    end
+
+    return sum, readable
+end
+
+local function PvDrop(m)
+    PvStand(m)
+    SendDialog("dropbp_menu", "drop_amt_" .. PV_CHICKEN .. "|" .. PV_DROP)
+    Wait(1000)
+end
+
+local function PvWaitFilled(mags)
+    local _, readable = PvTotal(mags)
+
+    if not readable then
+        WaitUntil(function() return false end, PV_WAIT, PvAlive)
+        return nil
+    end
+
+    return WaitUntil(function()
+        local s = PvTotal(mags)
+        return s >= PV_NEED
+    end, PV_WAIT, PvAlive)
+end
+
+local function PvLoadChickens(mags)
+    for i = 1, PV_DROPS do
+        if not PvAlive() then return false end
+
+        pvInfo.step = "Dropping chickens (" .. i .. "/" .. PV_DROPS .. ")"
+        PvDrop(mags[1])
+    end
+
+    pvInfo.step = "Checking magplants"
+
+    local ok = PvWaitFilled(mags)
+    local extra = 0
+
+    while ok == false and extra < PV_EXTRA and PvAlive() do
+        extra = extra + 1
+
+        pvInfo.step = "Dropping extra chickens (" .. extra .. "/" .. PV_EXTRA .. ")"
+        PvDrop(mags[1])
+
+        pvInfo.step = "Checking magplants"
+        ok = PvWaitFilled(mags)
+    end
+
+    if ok == false then
+        local s = PvTotal(mags)
+
+        Log("Magplants hold " .. s .. " / " .. PV_NEED .. " chickens.")
+
+        return s > 0
+    end
+
+    return true
+end
+
+local function PvTakeRemote(m)
+    SendTakeMagplant(m.x, m.y)
+    Sleep(2000)
+end
+
+local function PvNext(mags)
+    pv.ignore = true
+    pv.idx = pv.idx + 1
+
+    if pv.idx > #mags then
+        pv.allEmpty = true
+    else
+        Sleep(800)
+        PvTakeRemote(mags[pv.idx])
+    end
+
+    Sleep(500)
+    pv.empty = false
+    pv.ignore = false
+end
 
 local function PvPlace(x, y)
     local d = pvCfg.delay
-    Hub.Path(x, y, 32); Sleep(d)
-    SendPacketRaw(false, { state = 32, x = x * 32 - 32, y = y * 32 }); Sleep(d)
-    SendPacketRaw(false, { type = 3, value = pvCfg.remote, px = x, py = y, x = x * 32, y = y * 32 }); Sleep(d)
+
+    Path(x, y, 32)
+    Sleep(d)
+
+    SendPacketRaw(false, { state = 32, x = x * 32 - 32, y = y * 32 })
+    Sleep(d)
+
+    SendPacketRaw(false, { type = 3, value = pvCfg.remote, px = x, py = y, x = x * 32, y = y * 32 })
+    Sleep(d)
+end
+
+local function PvFillPass(mags, world)
+    local left = 0
+
+    for y = world.height - 1, 0, -1 do
+        for x = 0, world.width - 1 do
+            if not PvAlive() or pv.allEmpty then return left end
+
+            SetLoopPos(PV_NAME, x, y)
+
+            if pv.empty then PvNext(mags) end
+            if pv.allEmpty then return left end
+
+            local tries = 0
+
+            while PvAlive() and not pv.allEmpty and tries < PV_TRIES do
+                local t = GetTile(x, y)
+
+                if not t or t.fg ~= 0 then break end
+
+                PvPlace(x, y)
+
+                if pv.empty then PvNext(mags) end
+
+                tries = tries + 1
+            end
+
+            local t = GetTile(x, y)
+            if t and t.fg == 0 then left = left + 1 end
+        end
+    end
+
+    return left
+end
+
+local function PvRetrieve(mags)
+    local left = Count(PV_CHICKEN)
+
+    if left > 0 then
+        StoreBackpack(PV_CHICKEN, left)
+        Wait(300)
+    end
+
+    for i, m in ipairs(mags) do
+        if not PvAlive() then return end
+
+        pvInfo.step = "Retrieving chickens " .. i .. "/" .. #mags
+
+        PvStand(m)
+
+        local info = MagInfoAt(m.x, m.y)
+        local amt = info and info.amount
+
+        if amt == nil then
+            for _ = 1, PV_BLIND do
+                if not PvAlive() then return end
+
+                RemoveItems(m.x, m.y, MAG_STACK)
+                Sleep(10)
+
+                local have = Count(PV_CHICKEN)
+                if have > 0 then StoreBackpack(PV_CHICKEN, have) end
+                Sleep(10)
+            end
+        else
+            while amt > 0 and PvAlive() do
+                local take = math.min(MAG_STACK, amt)
+
+                RemoveItems(m.x, m.y, take)
+                Sleep(10)
+
+                local have = Count(PV_CHICKEN)
+                if have > 0 then StoreBackpack(PV_CHICKEN, have) end
+                Sleep(10)
+
+                amt = NextAmount(m.x, m.y, amt, take)
+            end
+        end
+    end
 end
 
 local function PvBreak(m)
     PvStand(m)
+
     for _ = 1, 3 do
         for _ = 1, PV_BREAK_HITS do
-            if not PvAlive() or not PvHasMag(m) then return end
-            SendPacketRaw(false, { type = 3, value = 18, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 }); Sleep(pvCfg.delay)
+            if not PvAlive() then return end
+            if not PvHasMag(m) then return end
+
+            SendPacketRaw(false, { type = 3, value = 18, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 })
+            Sleep(pvCfg.delay)
         end
+
         Sleep(300)
     end
 end
 
 local function PvRunWorld(mags)
     local placed = {}
+
     pv.ignore, pv.empty, pv.allEmpty, pv.idx = true, false, false, 1
-    for _, m in ipairs(mags) do if not PvAlive() then return end; if PvEnsureMag(m) then placed[#placed + 1] = m end end
-    if #placed == 0 then return end
-    for _, m in ipairs(placed) do if not PvAlive() then return end; PvSet(m) end
-    for _ = 1, PV_DROPS do if not PvAlive() then return end; PvDrop() end
-    local world = GetWorld()
-    if world then
-        Sleep(800); PvTakeRemote(placed[1]); pv.empty, pv.ignore = false, false
-        for y = world.height - 1, 0, -1 do
-            for x = 0, world.width - 1 do
-                if not PvAlive() or pv.allEmpty then break end
-                Hub.SetLoopPos(PV_NAME, x, y)
-                if pv.empty then pv.idx = pv.idx + 1; if pv.idx > #placed then pv.allEmpty = true else Sleep(800); PvTakeRemote(placed[pv.idx]); pv.empty = false end end
-                if not pv.allEmpty and GetTile(x, y) and GetTile(x, y).fg == 0 then PvPlace(x, y) end
-            end
+
+    pvInfo.step = "Preparing magplants"
+
+    for i, m in ipairs(mags) do
+        if not PvAlive() then return end
+
+        if PvEnsureMag(m) then
+            placed[#placed + 1] = m
+        else
+            Log("Failed to prepare magplant " .. i .. " at " .. m.x .. "," .. m.y)
         end
     end
+
+    if #placed == 0 then
+        Log("No magplant available, skipping world.")
+        return
+    end
+
+    pvInfo.step = "Setting magplants"
+
+    for _, m in ipairs(placed) do
+        if not PvAlive() then return end
+        PvSet(m)
+    end
+
+    local ready = PvLoadChickens(placed)
+    if not PvAlive() then return end
+
+    local world = GetWorld()
+
+    if ready and world then
+        pvInfo.step = "Taking remote"
+        Sleep(800)
+        PvTakeRemote(placed[1])
+
+        pv.empty, pv.ignore = false, false
+
+        for pass = 1, 3 do
+            if not PvAlive() or pv.allEmpty then break end
+
+            pvInfo.step = "Placing providers (pass " .. pass .. "/3)"
+
+            local left = PvFillPass(placed, world)
+
+            if left == 0 then break end
+        end
+
+        loopPos[PV_NAME] = nil
+
+        if pv.allEmpty and PvAlive() then
+            Log("All magplants are empty before the world was full.")
+        end
+    else
+        Log("No chickens in the magplants, skipping placing.")
+    end
+
     pv.ignore = true
-    for _, m in ipairs(placed) do if not PvAlive() then return end; PvBreak(m) end
+
+    if not PvAlive() then return end
+
+    PvRetrieve(placed)
+    if not PvAlive() then return end
+
+    for i, m in ipairs(placed) do
+        if not PvAlive() then return end
+
+        pvInfo.step = "Breaking magplant " .. i .. "/" .. #placed
+        PvBreak(m)
+    end
 end
 
 local function PvLoop()
-    local worlds = {}
-    for _, w in ipairs(pvCfg.worlds) do local n = Hub.Trim(w); if n ~= "" then worlds[#worlds + 1] = n end end
-    if #worlds > 0 then
-        PvHookOn(); pvInfo.total = #worlds
-        for i, name in ipairs(worlds) do
-            if not PvAlive() then break end
-            pvInfo.index, pvInfo.world = i, name
-            if Hub.JoinWorld(name, PvAlive, function(s) pvInfo.step = s end) then PvRunWorld(pvCfg.mags) end
+    local worlds, mags = {}, {}
+
+    for _, w in ipairs(pvCfg.worlds) do
+        local n = Trim(w)
+        if n ~= "" then worlds[#worlds + 1] = n end
+    end
+
+    for _, m in ipairs(pvCfg.mags) do
+        mags[#mags + 1] = { x = m.x, y = m.y }
+    end
+
+    local valid = true
+
+    if #worlds == 0 then
+        Log("Enter at least one world name.")
+        valid = false
+    end
+
+    for i, m in ipairs(mags) do
+        if m.y < 1 then
+            Log("Magplant " .. i .. ": Y must be at least 1.")
+            valid = false
         end
     end
-    PvHookOff(); pvInfo.step = "Idle"; Hub.running[PV_NAME] = false
+
+    if valid then
+        PvHookOn()
+        pvInfo.total = #worlds
+
+        for i, name in ipairs(worlds) do
+            if not PvAlive() then break end
+
+            pvInfo.index, pvInfo.world = i, name
+
+            if JoinWorld(name, PvAlive, function(s) pvInfo.step = s end) then
+                PvRunWorld(mags)
+            else
+                Log("Could not enter world: " .. name)
+            end
+        end
+
+        if PvAlive() then Log(PV_NAME .. " Done") end
+    end
+
+    PvHookOff()
+    pvInfo.step = "Idle"
+    loopPos[PV_NAME] = nil
+    running[PV_NAME] = false
 end
 
-Hub.starters.PlaceProviderRotation = function() pvInfo.world, pvInfo.index, pvInfo.total, pvInfo.step = "", 0, 0, "Starting"; RunThread(PvLoop) end
-Hub.stoppers.PlaceProviderRotation = function() PvHookOff(); pvInfo.step = "Idle" end
-Hub.panels.PlaceProviderRotation = function()
-    Hub.HowToUse("1. Place & set magplants to Chicken (872), drop, then place providers.")
+starters.PlaceProviderRotation = function()
+    pvInfo.world, pvInfo.index, pvInfo.total, pvInfo.step = "", 0, 0, "Starting"
+    RunThread(PvLoop)
+end
+
+stoppers.PlaceProviderRotation = function()
+    PvHookOff()
+    pvInfo.step = "Idle"
+end
+
+panels.PlaceProviderRotation = function()
+
     ImGui.Text("World: " .. (pvInfo.world ~= "" and pvInfo.world or "-") .. "  (" .. pvInfo.index .. "/" .. pvInfo.total .. ")")
     ImGui.Text("Step: " .. pvInfo.step)
-    Hub.DrawWorldList(pvCfg.worlds); Hub.DrawMagList(pvCfg.mags)
-    Hub.InputInt("Remote ID", pvCfg, "remote", 0, 300); Hub.InputInt("Delay (ms)", pvCfg, "delay", 0, 300)
+    ImGui.Spacing()
+
+    ImGui.PushStyleVar(ImGui.StyleVar.FramePadding, ImVec2(12, 14))
+
+    DrawWorldList(pvCfg.worlds)
+    DrawMagList(pvCfg.mags)
+
+    ImGui.SeparatorText("Settings")
+
+    InputInt("Remote ID", pvCfg, "remote", 0, 300)
+    InputInt("Delay (ms)", pvCfg, "delay", 0, 300)
+
+    ImGui.PopStyleVar()
+    ImGui.Spacing()
 end
