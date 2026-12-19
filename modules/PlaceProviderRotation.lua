@@ -3,20 +3,21 @@ local Log, loopPos, running, starters, stoppers, panels = Hub.Log, Hub.loopPos, 
 local MAG_STACK, Alive, Count, SetLoopPos, SendDialog, Path = Hub.MAG_STACK, Hub.Alive, Hub.Count, Hub.SetLoopPos, Hub.SendDialog, Hub.Path
 local RemoveItems, StoreBackpack, SendTakeMagplant, MagInfoAt, NextAmount, Trim = Hub.RemoveItems, Hub.StoreBackpack, Hub.SendTakeMagplant, Hub.MagInfoAt, Hub.NextAmount, Hub.Trim
 local WaitUntil, JoinWorld, InputInt, DrawWorldList, DrawMagList = Hub.WaitUntil, Hub.JoinWorld, Hub.InputInt, Hub.DrawWorldList, Hub.DrawMagList
+local CollectObject, ObjSnap, ItemName = Hub.CollectObject, Hub.ObjSnap, Hub.ItemName
 
 local pvCfg = {
     worlds = { "" },
     mags = { { x = 0, y = 1 }, { x = 1, y = 1 } },
     remote = 5640,
+    item = 872,
     delay = 1,
 }
 
 local pvInfo = { world = "", index = 0, total = 0, step = "Idle" }
-local pv = { idx = 1, empty = false, ignore = false, allEmpty = false }
+local pv = { idx = 1, empty = false, ignore = false, allEmpty = false, item = 872 }
 
 local PV_NAME = "PlaceProviderRotation"
 local PV_MAG = 25004
-local PV_CHICKEN = 872
 local PV_DROP = 50000
 local PV_DROPS = 2
 local PV_NEED = 65000
@@ -24,6 +25,8 @@ local PV_EXTRA = 3
 local PV_WAIT = 20000
 local PV_BLIND = 400
 local PV_TRIES = 5
+local PV_COLLECT_ROUNDS = 3
+local PV_NEAR = 4
 local PV_BREAK_HITS = 25
 local PV_HOOK = "ProviderRotBubble"
 local PV_DIALOG = "ProviderRotDialog"
@@ -92,7 +95,7 @@ end
 
 local function PvSet(m)
     PvStand(m)
-    SendDialog("itemsucker_block", "tilex|" .. m.x .. "|\ntiley|" .. m.y .. "|\nselectitem|" .. PV_CHICKEN .. "|")
+    SendDialog("itemsucker_block", "tilex|" .. m.x .. "|\ntiley|" .. m.y .. "|\nselectitem|" .. pv.item .. "|")
     Wait(300)
 end
 
@@ -113,7 +116,7 @@ end
 
 local function PvDrop(m)
     PvStand(m)
-    SendDialog("dropbp_menu", "drop_amt_" .. PV_CHICKEN .. "|" .. PV_DROP)
+    SendDialog("dropbp_menu", "drop_amt_" .. pv.item .. "|" .. PV_DROP)
     Wait(1000)
 end
 
@@ -129,6 +132,60 @@ local function PvWaitFilled(mags)
         local s = PvTotal(mags)
         return s >= PV_NEED
     end, PV_WAIT, PvAlive)
+end
+
+local function PvFloating(item)
+    local list = {}
+    local ok, objs = pcall(GetObjectList)
+
+    if not ok or type(objs) ~= "table" then return list end
+
+    for _, o in pairs(objs) do
+        if o.id == item then list[#list + 1] = ObjSnap(o) end
+    end
+
+    table.sort(list, function(a, b) return a.oid < b.oid end)
+
+    return list
+end
+
+local function PvCollectFloating(mags)
+    local item = pv.item
+    local sx, sy = mags[1].x, mags[1].y - 1
+
+    for _ = 1, PV_COLLECT_ROUNDS do
+        if not PvAlive() then return end
+
+        local list = PvFloating(item)
+
+        if #list == 0 then break end
+
+        pvInfo.step = "Collecting floating items (" .. #list .. ")"
+
+        for _, o in ipairs(list) do
+            if not PvAlive() then return end
+
+            if math.abs(o.x - sx) > PV_NEAR or math.abs(o.y - sy) > PV_NEAR then
+                Path(o.x, o.y, 32)
+                Sleep(pvCfg.delay)
+                sx, sy = o.x, o.y
+            end
+
+            CollectObject(o.oid, o.x, o.y)
+            Sleep(pvCfg.delay)
+        end
+
+        Wait(500)
+
+        local have = Count(item)
+
+        if have > 0 then
+            StoreBackpack(item, have)
+            Wait(300)
+        end
+    end
+
+    PvStand(mags[1])
 end
 
 local function PvLoadChickens(mags)
@@ -161,6 +218,8 @@ local function PvLoadChickens(mags)
 
         return s > 0
     end
+
+    if ok then PvCollectFloating(mags) end
 
     return true
 end
@@ -234,10 +293,12 @@ local function PvFillPass(mags, world)
 end
 
 local function PvRetrieve(mags)
-    local left = Count(PV_CHICKEN)
+    PvCollectFloating(mags)
+
+    local left = Count(pv.item)
 
     if left > 0 then
-        StoreBackpack(PV_CHICKEN, left)
+        StoreBackpack(pv.item, left)
         Wait(300)
     end
 
@@ -258,8 +319,8 @@ local function PvRetrieve(mags)
                 RemoveItems(m.x, m.y, MAG_STACK)
                 Sleep(10)
 
-                local have = Count(PV_CHICKEN)
-                if have > 0 then StoreBackpack(PV_CHICKEN, have) end
+                local have = Count(pv.item)
+                if have > 0 then StoreBackpack(pv.item, have) end
                 Sleep(10)
             end
         else
@@ -269,8 +330,8 @@ local function PvRetrieve(mags)
                 RemoveItems(m.x, m.y, take)
                 Sleep(10)
 
-                local have = Count(PV_CHICKEN)
-                if have > 0 then StoreBackpack(PV_CHICKEN, have) end
+                local have = Count(pv.item)
+                if have > 0 then StoreBackpack(pv.item, have) end
                 Sleep(10)
 
                 amt = NextAmount(m.x, m.y, amt, take)
@@ -384,8 +445,15 @@ local function PvLoop()
 
     local valid = true
 
+    pv.item = pvCfg.item
+
     if #worlds == 0 then
         Log("Enter at least one world name.")
+        valid = false
+    end
+
+    if pv.item <= 0 then
+        Log("Enter a valid Item ID.")
         valid = false
     end
 
@@ -432,7 +500,6 @@ stoppers.PlaceProviderRotation = function()
 end
 
 panels.PlaceProviderRotation = function()
-
     ImGui.Text("World: " .. (pvInfo.world ~= "" and pvInfo.world or "-") .. "  (" .. pvInfo.index .. "/" .. pvInfo.total .. ")")
     ImGui.Text("Step: " .. pvInfo.step)
     ImGui.Spacing()
@@ -445,6 +512,12 @@ panels.PlaceProviderRotation = function()
     ImGui.SeparatorText("Settings")
 
     InputInt("Remote ID", pvCfg, "remote", 0, 300)
+    InputInt("Item ID", pvCfg, "item", 0, 300)
+
+    if pvCfg.item > 0 then
+        ImGui.TextDisabled("Item: " .. ItemName(pvCfg.item))
+    end
+
     InputInt("Delay (ms)", pvCfg, "delay", 0, 300)
 
     ImGui.PopStyleVar()
