@@ -423,6 +423,12 @@ local function PlantFirstSeed()
 end
 
 local function SplicePass(lastY)
+    Sweep(FarStep(), function(x, y)
+        if NeedSplice(GetTile(x, y)) then Plant(x, y) end
+    end, lastY)
+end
+
+local function SplicePassSisa(lastY)
     Sweep(1, function(x, y)
         local tries = 0
 
@@ -465,6 +471,9 @@ local function SPTHTLoop()
 
         UseMagplant(2)
         SplicePass(lastY)
+        if not SpthtAlive() then break end
+
+        SplicePassSisa(lastY)
         if not SpthtAlive() then break end
 
         activeMag = 0
@@ -521,7 +530,6 @@ end
 stoppers.AutoSPTHT = stoppers.AutoPTHT
 
 panels.AutoPTHT = function()
-
     ImGui.Text("PTHT count: " .. pthtCount)
     ImGui.Spacing()
 
@@ -548,7 +556,6 @@ panels.AutoPTHT = function()
 end
 
 panels.AutoSPTHT = function()
-
     ImGui.Text("SPTHT count: " .. pthtCount .. " / " .. spCfg.target)
     ImGui.Spacing()
 
