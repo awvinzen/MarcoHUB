@@ -11,10 +11,11 @@ local chCfg = {
     harvest = 1,
     delay = 10,
     incMode = false,
+    rotation = false,
     incBase = "",
     incCount = 1,
 }
-local chInfo = { world = "", index = 0, total = 0, step = "Idle" }
+local chInfo = { world = "", index = 0, total = 0, round = 0, step = "Idle" }
 
 local CH_MAG = 25004
 local CH_ITEM = 874
@@ -318,18 +319,38 @@ local function ChickenLoop()
     if valid then
         ChickenHookOn()
         chInfo.total = #worlds
+        chInfo.round = 0
 
-        for i, name in ipairs(worlds) do
-            if not ChickenAlive() then break end
+        repeat
+            chInfo.round = chInfo.round + 1
 
-            chInfo.index, chInfo.world = i, name
+            if chCfg.rotation then Log("Rotation round " .. chInfo.round) end
 
-            if JoinWorld(name, ChickenAlive, function(s) chInfo.step = s end) then
-                ChickenRunWorld(mags)
-            else
-                Log("Could not enter world: " .. name)
+            local entered = 0
+
+            for i, name in ipairs(worlds) do
+                if not ChickenAlive() then break end
+
+                chInfo.index, chInfo.world = i, name
+
+                if JoinWorld(name, ChickenAlive, function(s) chInfo.step = s end) then
+                    entered = entered + 1
+                    ChickenRunWorld(mags)
+                else
+                    Log("Could not enter world: " .. name)
+                end
             end
-        end
+
+            if chCfg.rotation and ChickenAlive() then
+                if entered == 0 then
+                    Log("No world could be entered, stopping rotation.")
+                    break
+                end
+
+                chInfo.step = "Next round"
+                Sleep(1000)
+            end
+        until not chCfg.rotation or not ChickenAlive()
 
         if ChickenAlive() then Log("ChickenRotation Done") end
     end
@@ -341,7 +362,7 @@ local function ChickenLoop()
 end
 
 starters.ChickenRotation = function()
-    chInfo.world, chInfo.index, chInfo.total, chInfo.step = "", 0, 0, "Starting"
+    chInfo.world, chInfo.index, chInfo.total, chInfo.round, chInfo.step = "", 0, 0, 0, "Starting"
     RunThread(ChickenLoop)
 end
 
@@ -352,12 +373,21 @@ end
 
 panels.ChickenRotation = function()
     ImGui.Text("World: " .. (chInfo.world ~= "" and chInfo.world or "-") .. "  (" .. chInfo.index .. "/" .. chInfo.total .. ")")
+
+    if chCfg.rotation then
+        ImGui.Text("Round: " .. chInfo.round)
+    end
+
     ImGui.Text("Step: " .. chInfo.step)
     ImGui.Spacing()
 
     ImGui.PushStyleVar(ImGui.StyleVar.FramePadding, ImVec2(12, 14))
 
-    Checkbox("Increment world name mode", chCfg, "incMode")
+    ImGui.PushStyleVar(ImGui.StyleVar.FramePadding, ImVec2(6, 6))
+    Checkbox("Increment mode", chCfg, "incMode")
+    ImGui.SameLine()
+    Checkbox("Rotation mode", chCfg, "rotation")
+    ImGui.PopStyleVar()
 
     if chCfg.incMode then
         ImGui.SeparatorText("Worlds (Increment)")
