@@ -9,9 +9,9 @@ local extraKeys = { "DropByID", "WlToDl", "ExchangeList", "CopyWorld", "CopySong
 
 -- ACCESS TIER
 
-local access = type(_G.MarcoHUBAuth) == "table" and _G.MarcoHUBAuth or {}
-local fullAccess = access.passed == true and access.allowedScripts == nil
-local allowedScripts = type(access.allowedScripts) == "table" and access.allowedScripts or {}
+local access = _G.MarcoHUBAuth
+local fullAccess = type(access) ~= "table" or (access.passed == true and access.allowedScripts == nil)
+local allowedScripts = type(access) == "table" and type(access.allowedScripts) == "table" and access.allowedScripts or {}
 
 if not fullAccess then
     for i = #scripts, 1, -1 do
