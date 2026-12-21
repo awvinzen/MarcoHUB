@@ -4,8 +4,20 @@ end
 
 -- SHARED STATE
 
-local scripts = { "AutoPTHT", "AutoSPTHT", "HTProvider", "ChickenRotation", "PlaceProviderRotation", "AutoRetriveMag", "AutoExchange", "AutoPutPlat", "AutoPNB" }
+local scripts = { "AutoPTHT", "AutoSPTHT", "HTProvider", "ChickenRotation", "PlaceProviderRotation", "RotationTakeEgg", "AutoRetriveMag", "AutoExchange", "AutoPutPlat", "AutoPNB" }
 local extraKeys = { "DropByID", "WlToDl", "ExchangeList", "CopyWorld", "CopySong", "RenderWorld", "PlayRecord" }
+
+-- ACCESS TIER
+
+local access = type(_G.MarcoHUBAuth) == "table" and _G.MarcoHUBAuth or {}
+local fullAccess = access.passed == true and access.allowedScripts == nil
+local allowedScripts = type(access.allowedScripts) == "table" and access.allowedScripts or {}
+
+if not fullAccess then
+    for i = #scripts, 1, -1 do
+        if not allowedScripts[scripts[i]] then table.remove(scripts, i) end
+    end
+end
 local showPos = { AutoPTHT = true, AutoSPTHT = true, HTProvider = true, ChickenRotation = true, PlaceProviderRotation = true, AutoPutPlat = true }
 local loopPos = {}
 local selected = nil
@@ -375,6 +387,11 @@ end
 StartScript = function(name)
     if running[name] then return end
 
+    if not fullAccess and not allowedScripts[name] then
+        Log("Locked: " .. name .. " is not available on your access tier.")
+        return
+    end
+
     if (name == "AutoPTHT" and running["AutoSPTHT"]) or (name == "AutoSPTHT" and running["AutoPTHT"]) then
         Log("Stop AutoPTHT / AutoSPTHT first before starting the other one.")
         return
@@ -421,6 +438,7 @@ local loadOrder = {
     "HTProvider",
     "ChickenRotation",
     "PlaceProviderRotation",
+    "RotationTakeEgg",
     "AutoRetriveMag",
     "AutoExchange",
     "AutoPutPlat",
@@ -472,7 +490,9 @@ local function LoadModule(name)
 end
 
 for _, name in ipairs(loadOrder) do
-    LoadModule(name)
+    if fullAccess or allowedScripts[name] then
+        LoadModule(name)
+    end
 end
 
 -- MAIN SCRIPT TAB
