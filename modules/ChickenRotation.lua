@@ -199,7 +199,7 @@ local function ChickenBreak(m)
             if not ChickenHasMag(m) then break end
 
             SendPacketRaw(false, { type = 3, value = 18, px = m.x, py = m.y, x = m.x * 32, y = (m.y - 1) * 32 })
-            Sleep(chCfg.delay)
+            Sleep(70)
         end
 
         Sleep(300)
